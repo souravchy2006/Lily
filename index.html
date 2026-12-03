@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Daisy Point-Lines — To My Suru</title>
 <style>
-  html,body{margin:0;height:100%;background:#000;overflow:hidden}
-  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;-webkit-tap-highlight-color:transparent}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  #fx{z-index:3;pointer-events:none}
 
   .overlay{
     position:fixed;
@@ -83,6 +84,7 @@
 </head>
 <body>
 <canvas id="gl"></canvas>
+<canvas id="fx"></canvas>
 
 <div class="overlay" aria-label="To My Suru">
   <svg width="0" height="0" style="position:absolute">
@@ -117,6 +119,8 @@
 const TAU = Math.PI * 2;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 const cv = document.getElementById('gl');
+const fx = document.getElementById('fx');
+const fctx = fx.getContext('2d');
 const gl = cv.getContext('webgl', { antialias: true, alpha: false, preserveDrawingBuffer: true });
 
 let _s = 20261110;
@@ -482,13 +486,143 @@ function bind(o) {
 let W, H, DPR;
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
-  W = innerWidth; H = innerHeight; cv.width = W * DPR; cv.height = H * DPR;
+  W = innerWidth; H = innerHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+  fx.width = W * DPR; fx.height = H * DPR;
+  fctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   gl.viewport(0, 0, cv.width, cv.height);
 }
 addEventListener('resize', resize); resize();
 
+const touchHearts = [];
+const HEART_PALETTE = ['#ffdbe7', '#ff7aa8', '#ff3b7d', '#d90f48'];
+
+function spawnHearts(x, y, burst = true) {
+  const count = burst ? 6 : 2;
+  for (let i = 0; i < count; i++) {
+    const hero = burst && i === 0;
+    const angle = hero ? -Math.PI / 2 + rnd(-0.25, 0.25) : rnd(-Math.PI, 0);
+    const speed = hero ? rnd(45, 70) : rnd(35, 95);
+    touchHearts.push({
+      kind: 'heart',
+      x: x + (hero ? 0 : rnd(-10, 10)),
+      y: y + (hero ? 0 : rnd(-10, 10)),
+      vx: Math.cos(angle) * speed * (hero ? 0.35 : 0.75) + rnd(-12, 12),
+      vy: -Math.abs(Math.sin(angle) * speed) - rnd(28, 55),
+      size: hero ? rnd(22, 30) : rnd(9, 17),
+      rot: rnd(-0.35, 0.35),
+      vrot: rnd(-0.9, 0.9),
+      swayAmp: rnd(8, 22),
+      swayFreq: rnd(2.2, 4.2),
+      phase: rnd(0, TAU),
+      life: 0,
+      maxLife: hero ? rnd(1.7, 2.2) : rnd(1.1, 1.7),
+      color: hero ? '#ff4f87' : HEART_PALETTE[Math.random() * HEART_PALETTE.length | 0],
+    });
+  }
+  const sparks = burst ? 10 : 3;
+  for (let i = 0; i < sparks; i++) {
+    const a = rnd(0, TAU), sp = rnd(25, 110);
+    touchHearts.push({
+      kind: 'spark',
+      x, y,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp - 25,
+      size: rnd(1.5, 3.2),
+      life: 0,
+      maxLife: rnd(0.55, 1.05),
+      color: Math.random() < 0.25 ? '#ffe680' : '#ffdbe7',
+    });
+  }
+}
+
+function drawHeartShape(ctx, x, y, size, rot, color, alpha) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.globalAlpha = alpha;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = size * 0.75;
+  ctx.fillStyle = color;
+  const s = size * 0.5;
+  ctx.beginPath();
+  ctx.moveTo(0, -s * 0.20);
+  ctx.bezierCurveTo(s * 0.05, -s * 0.90, -s * 1.15, -s * 0.90, -s * 1.05, -s * 0.13);
+  ctx.bezierCurveTo(-s * 0.98, s * 0.47, -s * 0.22, s * 0.77, 0, s * 1.07);
+  ctx.bezierCurveTo(s * 0.22, s * 0.77, s * 0.98, s * 0.47, s * 1.05, -s * 0.13);
+  ctx.bezierCurveTo(s * 1.15, -s * 0.90, -s * 0.05, -s * 0.90, 0, -s * 0.20);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function renderTouchHearts(dt) {
+  fctx.clearRect(0, 0, W, H);
+  for (let i = touchHearts.length - 1; i >= 0; i--) {
+    const p = touchHearts[i];
+    p.life += dt;
+    if (p.life >= p.maxLife) { touchHearts.splice(i, 1); continue; }
+    const u = p.life / p.maxLife;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= Math.pow(0.28, dt);
+    if (p.kind === 'heart') {
+      p.vy -= 14 * dt;
+      p.rot += p.vrot * dt;
+      const pop = u < 0.16 ? smooth(0, 0.16, u) * 1.18 : 1.18 - 0.28 * smooth(0.16, 1, u);
+      const alpha = (u < 0.12 ? u / 0.12 : 1 - smooth(0.45, 1, u)) * 0.95;
+      const sx = p.x + Math.sin(p.life * p.swayFreq + p.phase) * p.swayAmp * u;
+      drawHeartShape(fctx, sx, p.y, p.size * pop, p.rot, p.color, alpha);
+    } else {
+      const alpha = 1 - smooth(0.2, 1, u);
+      fctx.save();
+      fctx.globalAlpha = alpha;
+      fctx.fillStyle = p.color;
+      fctx.shadowColor = p.color;
+      fctx.shadowBlur = 8;
+      fctx.beginPath();
+      fctx.arc(p.x, p.y, p.size * (1 - u * 0.4), 0, TAU);
+      fctx.fill();
+      fctx.restore();
+    }
+  }
+}
+
 const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
-addEventListener('pointermove', e => { mouse.tx = e.clientX / W * 2 - 1; mouse.ty = e.clientY / H * 2 - 1; });
+const activePointers = new Set();
+let lastTrailTime = 0, lastTrailX = 0, lastTrailY = 0;
+
+function updateParallax(e) {
+  mouse.tx = e.clientX / W * 2 - 1;
+  mouse.ty = e.clientY / H * 2 - 1;
+}
+
+addEventListener('pointerdown', e => {
+  activePointers.add(e.pointerId);
+  updateParallax(e);
+  spawnHearts(e.clientX, e.clientY, true);
+  lastTrailTime = performance.now();
+  lastTrailX = e.clientX;
+  lastTrailY = e.clientY;
+});
+
+addEventListener('pointermove', e => {
+  updateParallax(e);
+  if (activePointers.has(e.pointerId)) {
+    const now = performance.now();
+    const dist = Math.hypot(e.clientX - lastTrailX, e.clientY - lastTrailY);
+    if (now - lastTrailTime > 70 && dist > 20) {
+      spawnHearts(e.clientX, e.clientY, false);
+      lastTrailTime = now;
+      lastTrailX = e.clientX;
+      lastTrailY = e.clientY;
+    }
+  }
+});
+
+addEventListener('pointerup', e => activePointers.delete(e.pointerId));
+addEventListener('pointercancel', e => activePointers.delete(e.pointerId));
+
 let paused = false, t = 0, last = performance.now();
 addEventListener('keydown', e => {
   if (e.key === ' ') {
@@ -499,7 +633,11 @@ addEventListener('keydown', e => {
 });
 
 function frameLoop(now) {
-  const dt = Math.min(0.05, (now - last) / 1000); last = now; if (!paused) t += dt;
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (!paused) {
+    t += dt;
+    renderTouchHearts(dt);
+  }
   mouse.x += (mouse.tx - mouse.x) * 0.05; mouse.y += (mouse.ty - mouse.y) * 0.05;
   const ay = Math.sin(t * 0.23) * 0.10 + mouse.x * 0.28, ax = Math.sin(t * 0.17 + 1) * 0.04 + mouse.y * 0.16;
   const cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
